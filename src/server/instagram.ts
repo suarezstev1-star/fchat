@@ -55,8 +55,15 @@ export interface InstagramClient {
   refreshToken(token: string): Promise<{ access_token: string; expires_in: number }>
 }
 
-export function httpInstagram(apiVersion: string, fetchImpl: typeof fetch = fetch): InstagramClient {
-  const base = `https://graph.instagram.com/${apiVersion}`
+/** Ten years: the Unified login token (system user) does not expire. */
+const NEVER_S = 10 * 365 * 86400
+
+export function httpInstagram(
+  apiVersion: string,
+  fetchImpl: typeof fetch = fetch,
+  unified: boolean = Boolean(process.env.FB_CONFIG_ID?.trim()),
+): InstagramClient {
+  const base = `${unified ? "https://graph.facebook.com" : "https://graph.instagram.com"}/${apiVersion}`
 
   async function call<T>(token: string, method: "GET" | "POST", path: string, params?: Record<string, string>, body?: unknown): Promise<T> {
     const url = new URL(`${base}/${path}`)
@@ -88,11 +95,24 @@ export function httpInstagram(apiVersion: string, fetchImpl: typeof fetch = fetc
       })
       return { data: r.data ?? [], after: r.paging?.next ? r.paging.cursors?.after : undefined }
     },
-    getMe: (token) => call(token, "GET", "me", { fields: "user_id,username,profile_picture_url" }),
+    getMe: async (token) => {
+      if (!unified) return call(token, "GET", "me", { fields: "user_id,username,profile_picture_url" })
+      // Unified login: /me is the system user; the Instagram account comes from the portfolio
+      const r = await call<{ data?: { id: string; username: string; profile_picture_url?: string }[] }>(
+        token,
+        "GET",
+        "me/assigned_instagram_accounts",
+        { fields: "id,username,profile_picture_url" },
+      )
+      const a = r.data?.[0]
+      if (!a) throw new IgError("no Instagram account shared with the app", 400)
+      return { user_id: a.id, username: a.username, profile_picture_url: a.profile_picture_url }
+    },
     subscribe: async (token, igUserId, fields) => {
       await call(token, "POST", `${igUserId}/subscribed_apps`, { subscribed_fields: fields.join(",") })
     },
     refreshToken: async (token) => {
+      if (unified) return { access_token: token, expires_in: NEVER_S }
       const url = new URL("https://graph.instagram.com/refresh_access_token")
       url.searchParams.set("grant_type", "ig_refresh_token")
       url.searchParams.set("access_token", token)
