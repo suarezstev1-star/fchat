@@ -14,16 +14,11 @@ export async function GET(req: NextRequest) {
   const appId = app.appId
   const secret = await secrets.session()
   const state = sign({ exp: Date.now() + 10 * 60_000, n: crypto.randomUUID() }, secret)
-  const configId = env.fbConfigId()
-  // Unified login (new Meta apps): Facebook Login for Business with config_id instead of scope
-  const url = new URL(configId ? "https://www.facebook.com/dialog/oauth" : "https://www.instagram.com/oauth/authorize")
+  const url = new URL("https://www.instagram.com/oauth/authorize")
   url.searchParams.set("client_id", appId)
   url.searchParams.set("redirect_uri", `${env.publicUrl()}/api/instagram/callback`)
   url.searchParams.set("response_type", "code")
-  if (configId) {
-    url.searchParams.set("config_id", configId)
-    url.searchParams.set("override_default_response_type", "true")
-  } else url.searchParams.set("scope", SCOPES.join(","))
+  url.searchParams.set("scope", SCOPES.join(","))
   url.searchParams.set("state", state)
   const res = NextResponse.redirect(url)
   res.cookies.set("ig_oauth_state", state, { httpOnly: true, sameSite: "lax", secure: env.isProd, maxAge: 600, path: "/" })

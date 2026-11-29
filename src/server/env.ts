@@ -19,14 +19,4 @@ export const env = {
   cronSecret: () => process.env.CRON_SECRET,
   /** Instagram token pasted by hand, without OAuth. */
   igAccessToken: () => process.env.IG_ACCESS_TOKEN?.trim() || undefined,
-  /**
-   * Configuration ID of "API setup with Unified login" (Facebook Login for Business).
-   * New Meta apps no longer offer "API setup with Instagram login": with this variable
-   * FChat uses graph.facebook.com, the Meta app ID and secret, and the never-expiring
-   * Business Integration System User Access Token.
-   */
-  fbConfigId: () => process.env.FB_CONFIG_ID?.trim() || undefined,
-  unified: () => Boolean(process.env.FB_CONFIG_ID?.trim()),
-  /** Graph API host for the current setup. */
-  graphHost: () => (process.env.FB_CONFIG_ID?.trim() ? "https://graph.facebook.com" : "https://graph.instagram.com"),
 }

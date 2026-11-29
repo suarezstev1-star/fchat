@@ -70,14 +70,12 @@ export async function importAccountFromEnv(db: Db, ig: InstagramClient) {
        on conflict (key) do update set value = excluded.value, updated_at = now()`,
       [fingerprint],
     )
-  // a token from the Meta dashboard lasts 60 days; without the exact date, 55 is assumed.
-  // With Unified login the token is a system user token that does not expire.
-  const days = env.unified() ? 3650 : 55
+  // a token from the Meta dashboard lasts 60 days; without the exact date, 55 is assumed
   const [updated] = await db.query(
     `update ig_accounts set access_token_enc = $2, username = $3, profile_pic_url = coalesce($4, profile_pic_url),
-       token_expires_at = now() + make_interval(days => $5::int), status = 'ok', webhooks_subscribed = true
+       token_expires_at = now() + interval '55 days', status = 'ok', webhooks_subscribed = true
      where ig_user_id = $1 returning id`,
-    [me.user_id, encrypt(token, key), me.username, me.profile_picture_url ?? null, days],
+    [me.user_id, encrypt(token, key), me.username, me.profile_picture_url ?? null],
   )
   if (updated) {
     await remember()
@@ -87,8 +85,8 @@ export async function importAccountFromEnv(db: Db, ig: InstagramClient) {
   if (existing) return // the token belongs to another account: it is connected from the dashboard
   await db.query(
     `insert into ig_accounts (user_id, ig_user_id, username, profile_pic_url, access_token_enc, token_expires_at, webhooks_subscribed)
-     values ($1, $2, $3, $4, $5, now() + make_interval(days => $6::int), true)`,
-    [owner.id, me.user_id, me.username, me.profile_picture_url ?? null, encrypt(token, key), days],
+     values ($1, $2, $3, $4, $5, now() + interval '55 days', true)`,
+    [owner.id, me.user_id, me.username, me.profile_picture_url ?? null, encrypt(token, key)],
   )
   await remember()
 }
