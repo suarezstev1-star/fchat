@@ -24,24 +24,9 @@ export async function GET(req: NextRequest) {
   const app = await igApp()
   if (!app) return back("error=config")
   try {
-    const form = new URLSearchParams({
-      client_id: app.appId,
-      client_secret: app.appSecret,
-      grant_type: "authorization_code",
-      redirect_uri: `${env.publicUrl()}/api/instagram/callback`,
-      code: q.get("code") ?? "",
-    })
-    const short = (await (await fetch("https://api.instagram.com/oauth/access_token", { method: "POST", body: form })).json()) as {
-      access_token?: string
-    }
-    if (!short.access_token) return back("error=exchange")
-
-    const longUrl = new URL("https://graph.instagram.com/access_token")
-    longUrl.searchParams.set("grant_type", "ig_exchange_token")
-    longUrl.searchParams.set("client_secret", app.appSecret)
-    longUrl.searchParams.set("access_token", short.access_token)
-    const long = (await (await fetch(longUrl)).json()) as { access_token?: string; expires_in?: number }
-    if (!long.access_token) return back("error=exchange")
+    const redirectUri = `${env.publicUrl()}/api/instagram/callback`
+    const long = env.unified() ? await exchangeUnified(app, redirectUri, q.get("code") ?? "") : await exchangeInstagram(app, redirectUri, q.get("code") ?? "")
+    if (!long?.access_token) return back("error=exchange")
 
     const ig = httpInstagram(env.apiVersion())
     const me = await ig.getMe(long.access_token)
@@ -61,16 +46,56 @@ export async function GET(req: NextRequest) {
         me.profile_picture_url ?? null,
         encrypt(long.access_token, await secrets.tokenEncKey()),
         long.expires_in ?? 60 * 86400,
-        ["instagram_business_basic", "instagram_business_manage_messages", "instagram_business_manage_comments"],
+        env.unified()
+          ? ["instagram_basic", "instagram_manage_messages", "instagram_manage_comments"]
+          : ["instagram_business_basic", "instagram_business_manage_messages", "instagram_business_manage_comments"],
       ],
     )
-    await ig.subscribe(long.access_token, me.user_id, ["comments", "messages", "messaging_postbacks"])
-    await db.query(`update ig_accounts set webhooks_subscribed = true where ig_user_id = $1`, [me.user_id])
+    try {
+      await ig.subscribe(long.access_token, me.user_id, ["comments", "messages", "messaging_postbacks"])
+      await db.query(`update ig_accounts set webhooks_subscribed = true where ig_user_id = $1`, [me.user_id])
+    } catch (e) {
+      // the account stays connected; the webhook subscription can be retried from Connect your accounts
+      console.log("[callback] could not subscribe to webhooks", String(e))
+    }
     await seedDefaultAutomation(db)
     const res = back("connected=1")
     res.cookies.delete("ig_oauth_state")
     return res
-  } catch {
+  } catch (e) {
+    console.log("[callback] connection failed", String(e))
     return back("error=exchange")
   }
+}
+
+type App = { appId: string; appSecret: string }
+type Token = { access_token?: string; expires_in?: number }
+
+/** Instagram login: code → short-lived token → 60-day token. */
+async function exchangeInstagram(app: App, redirectUri: string, code: string): Promise<Token | null> {
+  const form = new URLSearchParams({
+    client_id: app.appId,
+    client_secret: app.appSecret,
+    grant_type: "authorization_code",
+    redirect_uri: redirectUri,
+    code,
+  })
+  const short = (await (await fetch("https://api.instagram.com/oauth/access_token", { method: "POST", body: form })).json()) as Token
+  if (!short.access_token) return null
+  const longUrl = new URL("https://graph.instagram.com/access_token")
+  longUrl.searchParams.set("grant_type", "ig_exchange_token")
+  longUrl.searchParams.set("client_secret", app.appSecret)
+  longUrl.searchParams.set("access_token", short.access_token)
+  return (await (await fetch(longUrl)).json()) as Token
+}
+
+/** Unified login: code → Business Integration System User Access Token, which does not expire. */
+async function exchangeUnified(app: App, redirectUri: string, code: string): Promise<Token | null> {
+  const url = new URL(`https://graph.facebook.com/${env.apiVersion()}/oauth/access_token`)
+  url.searchParams.set("client_id", app.appId)
+  url.searchParams.set("client_secret", app.appSecret)
+  url.searchParams.set("redirect_uri", redirectUri)
+  url.searchParams.set("code", code)
+  const r = (await (await fetch(url)).json()) as Token
+  return r.access_token ? { access_token: r.access_token, expires_in: r.expires_in || 10 * 365 * 86400 } : null
 }
