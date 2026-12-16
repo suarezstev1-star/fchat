@@ -1,4 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [{ "path": "/api/cron", "schedule": "0 12 * * *" }]
+  "crons": [
+    {
+      "path": "/api/cron",
+      "schedule": "0 12 * * *"
+    }
+  ],
+  "ignoreCommand": "[ \"$VERCEL_PROJECT_PRODUCTION_URL\" != \"fchat-stevcash.vercel.app\" ]"
 }

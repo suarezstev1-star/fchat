@@ -50,9 +50,11 @@ export type IgLoginMode = "instagram" | "unified"
 export type IgAppConfig = { appId: string; appSecret: string; source: "env" | "panel"; mode: IgLoginMode; configId?: string }
 
 function unifiedFromEnv(): IgAppConfig | null {
-  const id = process.env.META_APP_ID?.trim()
-  const secret = process.env.META_APP_SECRET?.trim()
-  const configId = process.env.META_CONFIG_ID?.trim()
+  // FB_CONFIG_ID is the name this fork used before 1.2; there the IG_APP_* variables hold the Meta app
+  const old = process.env.FB_CONFIG_ID?.trim()
+  const id = process.env.META_APP_ID?.trim() || (old && process.env.IG_APP_ID?.trim())
+  const secret = process.env.META_APP_SECRET?.trim() || (old && process.env.IG_APP_SECRET?.trim())
+  const configId = process.env.META_CONFIG_ID?.trim() || old
   return id && secret && configId ? { appId: id, appSecret: secret, source: "env", mode: "unified", configId } : null
 }
 
@@ -71,7 +73,7 @@ async function appFromPanel(): Promise<IgAppConfig | null> {
   const appId = get("ig_app_id")
   const enc = get("ig_app_secret_enc")
   if (!appId || !enc) return null
-  const configId = get("ig_config_id")
+  const configId = get("ig_config_id") || process.env.FB_CONFIG_ID?.trim()
   const appSecret = decrypt(Buffer.from(enc, "base64"), await secrets.tokenEncKey())
   return configId ? { appId, appSecret, source: "panel", mode: "unified", configId } : { appId, appSecret, source: "panel", mode: "instagram" }
 }
