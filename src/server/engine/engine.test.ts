@@ -559,6 +559,51 @@ describe("engine", () => {
     expect(ig.sent).toHaveLength(1)
   })
 
+  const closed = () => new IgError("(#10) This message is sent outside of allowed window.", 400, 10)
+
+  it("Meta has not opened the window yet after the tap → it tries again and the link goes out once", async () => {
+    await setup(db)
+    let clock = new Date()
+    deps.now = () => clock
+    await hook(commentHook("c1", "link"))
+    const payload = postbackPayload(ig.sent[0].message)
+    ig.failures.push(closed(), closed())
+    await hook(tapHook("u1", payload, "t1"))
+    expect(ig.sent).toHaveLength(1)
+    expect(await hasHeldRuns(db)).toBe(true)
+    clock = new Date(clock.getTime() + 6_000)
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(1)
+    clock = new Date(clock.getTime() + 16_000)
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(2)
+    expect(textOf(ig.sent[1].message)).toBe("Acá está")
+    // an extra tap afterwards sends nothing else
+    await hook(tapHook("u1", payload, "t2"))
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(2)
+  })
+
+  it("the link was given up for the window → a new tap sends it", async () => {
+    await setup(db)
+    let clock = new Date()
+    deps.now = () => clock
+    await hook(commentHook("c1", "link"))
+    const payload = postbackPayload(ig.sent[0].message)
+    for (let i = 0; i < 6; i++) ig.failures.push(closed())
+    await hook(tapHook("u1", payload, "t1"))
+    for (let i = 0; i < 8; i++) {
+      clock = new Date(clock.getTime() + 11 * 60_000)
+      await resumeDueRuns(deps)
+    }
+    expect(ig.failures).toHaveLength(0)
+    expect((await db.query<{ status: string }>(`select status from flow_runs`))[0].status).toBe("failed")
+    await hook(tapHook("u1", payload, "t2"))
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(2)
+    expect(textOf(ig.sent[1].message)).toBe("Acá está")
+  })
+
   it("an error that waiting will not fix → the run fails without retrying", async () => {
     await setup(db)
     ig.failures.push(new IgError("Invalid OAuth access token", 400, 190))

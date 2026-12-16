@@ -79,6 +79,11 @@ const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505"
 
 /** Waits between retries of a send after an outage or a network error, in minutes. Meta's limit does not use them. */
 const RETRY_DELAYS_MIN = [1, 3, 10, 20, 30, 45]
+/**
+ * After a tap Meta can take a moment to open the 24 h window and rejects the DM meanwhile.
+ * FChat knows the person just wrote, so it tries again: 5 s, 15 s, 1, 3 and 10 minutes.
+ */
+const WINDOW_RETRY_MIN = [5 / 60, 15 / 60, 1, 3, 10]
 
 /**
  * Meta usage limit. The whole account pauses that kind of send, so the queue does not burn
@@ -577,6 +582,16 @@ async function onTap(
   const p = parsePayload(payload)
   if (!p) return
   const [run] = await db.query<Run>(`select * from flow_runs where id = $1 and contact_id = $2`, [p.runId, contact.id])
+  // the link was rejected for the window: this new tap opens it, so the send goes out again now
+  if (run) {
+    const [again] = await db.query(
+      `update flow_runs set status = 'waiting', waiting_for = 'time', resume_at = $2, attempts = 0, finished_at = null
+       where id = $1 and (status = 'failed' or (status = 'waiting' and waiting_for = 'time'))
+         and error->>'message' ilike '%outside of allowed window%' returning id`,
+      [run.id, (deps.now ?? (() => new Date()))()],
+    )
+    if (again) return
+  }
   if (!run || run.status !== "waiting") return // not this person's, or it already moved on, as in a repeated tap
   const [v] = await db.query<{ graph: Graph }>(`select graph from automation_versions where id = $1`, [run.version_id])
   const node = findNode(v.graph, run.current_node)
@@ -885,8 +900,10 @@ async function send(ctx: Ctx, node: SendMessageNode): Promise<boolean> {
     }
     // a brief outage or network: retried later instead of losing the person
     const attempts = ctx.run.attempts ?? 0
-    if (isTransient(e) && attempts < RETRY_DELAYS_MIN.length) {
-      const resumeAt = new Date(now.getTime() + RETRY_DELAYS_MIN[attempts] * 60_000)
+    // a DM only gets here with the window open on our side, so a closed one on Meta's is a delay
+    const delays = !node.private_reply && e instanceof IgError && e.outsideWindow ? WINDOW_RETRY_MIN : isTransient(e) ? RETRY_DELAYS_MIN : []
+    if (attempts < delays.length) {
+      const resumeAt = new Date(now.getTime() + delays[attempts] * 60_000)
       await db.query(
         `update flow_runs set status = 'waiting', waiting_for = 'time', resume_at = $2, attempts = attempts + 1,
          error = $3 where id = $1`,

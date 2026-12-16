@@ -25,10 +25,11 @@ export async function GET(req: NextRequest) {
   )
   if (!slot.length) return NextResponse.json({ ok: true, skipped: true })
   await bootstrap()
-  const found = await sweepComments(
+  await sweepComments(
     { db, ig: httpInstagram(env.apiVersion()), encKey: await secrets.tokenEncKey(), log: (m, x) => console.log(`[sweep] ${m}`, x ?? "") },
     (token, id) => fetchRecentComments(env.apiVersion(), token, id),
   )
-  if (found) await runCycle({ drainMs: 20_000, origins: originCandidates(req) })
+  // also with nothing missed: it sends the retries already due if the wake-up chain was cut
+  await runCycle({ drainMs: 20_000, origins: originCandidates(req) })
   return NextResponse.json({ ok: true })
 }

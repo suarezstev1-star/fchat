@@ -48,6 +48,10 @@ export class IgError extends Error {
   get tokenInvalid() {
     return this.code === 190
   }
+  /** Meta says the 24 h window is closed. Right after a tap it can still say so for a moment. */
+  get outsideWindow() {
+    return this.code === 10 && /outside of allowed window/i.test(this.message)
+  }
   /** Meta usage limit: waiting fixes it, and every call made meanwhile wastes quota. */
   get rateLimited() {
     if (this.status === 429) return true
