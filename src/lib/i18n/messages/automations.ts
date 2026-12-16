@@ -368,7 +368,8 @@ export const wizard = defineMessages({
     askButton: "Following",
     linkText: "Done! Here it is 👇",
     linkButton: "Open link",
-    goToProfile: "Go to profile",
+    // the person gets this button in the DM, so it follows the audience and not the dashboard language
+    goToProfile: "Ir al perfil",
     errName: "Give it a name to recognize it in the list.",
     errNameLong: "The name can have up to 80 characters.",
     errAccount: "Choose the Instagram account.",

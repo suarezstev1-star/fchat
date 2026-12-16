@@ -71,6 +71,7 @@ function wizard(accountId: string, patch: Partial<Wizard> = {}): Wizard {
     name: "Guía",
     scope: "specific",
     posts: [{ id: "p1" }, { id: "p2" }],
+    match: "words",
     include: ["Guía"],
     link: { text: "Acá está", links: [{ title: "Abrir", url: "https://example.com/guia" }] },
     ...patch,
@@ -142,6 +143,19 @@ describe("wizard → automation", () => {
     await hook(comment("c2", "pasame la guía", "otro-post", "u2"))
     expect(f.sent).toHaveLength(1)
     expect(textOf(f.sent[0])).toBe(defaultWizard("x").opening.text)
+  })
+
+  it("any comment gets the resource of its post, even with the word of another one; two asks and it is delivered", async () => {
+    const url = (id: string) => ({ text: id, links: [{ title: "Abrir", url: `https://example.com/${id}` }] })
+    f.ig.getProfile = async () => ({ is_user_follow_business: false })
+    await saveAutomation(db, userId, null, wizard(accountId, { name: "General", scope: "any", posts: [], link: url("general") }), true)
+    const base = { ...defaultWizard(accountId), posts: [{ id: "p1" }] }
+    expect(base).toMatchObject({ match: "any", askFollow: { on: true, maxAsks: 2 } })
+    expect((await saveAutomation(db, userId, null, { ...base, name: "Del post", link: url("post") }, true)).ok).toBe(true)
+
+    await hook(comment("c1", "yo le habría dicho que no, guía", "p1"))
+    for (let i = 0; i < 3; i++) await hook(tap("u1", payloadOf(f.sent[f.sent.length - 1]), `t${i}`))
+    expect(f.sent.map(textOf)).toEqual([base.opening.text, base.askFollow.text, base.askFollow.text, "post"])
   })
 
   it("public reply: one of the variants, under the comment", async () => {

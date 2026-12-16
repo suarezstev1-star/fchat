@@ -47,7 +47,7 @@ describe("comment sweep", () => {
       },
       refreshToken: async () => ({ access_token: "x", expires_in: 1 }),
     } as unknown as InstagramClient
-    const w: Wizard = { ...defaultWizard(a.id), name: "Cierre", scope: "any", include: ["cierre"], link: { text: "Aquí", links: [{ title: "Abrir", url: "https://example.com" }] } }
+    const w: Wizard = { ...defaultWizard(a.id), name: "Cierre", scope: "any", match: "words", include: ["cierre"], link: { text: "Aquí", links: [{ title: "Abrir", url: "https://example.com" }] } }
     expect((await saveAutomation(db, u.id, null, w, true)).ok).toBe(true)
   })
 

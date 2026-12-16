@@ -80,6 +80,7 @@ describe("queue", () => {
       name: "Guía",
       scope: "specific",
       posts: [{ id: "p1" }, { id: "p2" }],
+      match: "words",
       include: ["guia"],
       link: { text: "Acá está", links: [{ title: "Abrir", url: "https://example.com/guia" }] },
     }
