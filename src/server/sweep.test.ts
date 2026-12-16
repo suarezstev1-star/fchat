@@ -8,6 +8,7 @@ import { saveAutomation } from "./automations"
 import { ingest, toIngestItems } from "./engine/ingest"
 import { processPending } from "./engine/engine"
 import { sweepComments, type SweptMedia } from "./sweep"
+import { problem } from "./watch"
 
 const KEY = randomBytes(32).toString("base64")
 const IG_ID = "17841400000000077"
@@ -96,5 +97,30 @@ describe("comment sweep", () => {
       throw new Error("down")
     })
     expect(n).toBe(0)
+  })
+
+  it("the watcher: down until Instagram is read, and again when the last good read is old", async () => {
+    expect(await problem(db, "up")).toBe("reading")
+    await sweepComments({ db, ig, encKey: KEY }, async () => {
+      throw new Error("down")
+    })
+    expect(await problem(db, "up")).toBe("reading")
+    await sweep([])
+    expect(await problem(db, "up")).toBeNull()
+    await db.query(`alter table app_settings disable trigger all`)
+    await db.query(`update app_settings set updated_at = now() - interval '21 minutes' where key like 'sweep_ok:%'`)
+    expect(await problem(db, "up")).toBe("reading")
+    await sweep([])
+    await db.query(`update ig_accounts set status = 'expired'`)
+    expect(await problem(db, "up")).toBe("account")
+  })
+
+  it("the watcher: a message that could not be sent counts for an hour", async () => {
+    await sweep([c("c1", "cierre", "ana", 10)])
+    expect(await problem(db, "sends")).toBeNull()
+    await db.query(`update flow_runs set status = 'failed', finished_at = now()`)
+    expect(await problem(db, "sends")).toBe("sending")
+    await db.query(`update flow_runs set finished_at = now() - interval '61 minutes'`)
+    expect(await problem(db, "sends")).toBeNull()
   })
 })

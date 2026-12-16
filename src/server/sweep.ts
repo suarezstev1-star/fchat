@@ -7,6 +7,7 @@ import { decrypt } from "./crypto"
 import { WEBHOOK_FIELDS } from "./meta-login"
 import { graphHost, type InstagramClient } from "./instagram"
 import { ingest, type IngestItem } from "./engine/ingest"
+import { markRead } from "./watch"
 
 /** Older comments are never answered by the sweep: nobody gets a DM days later. */
 const MAX_AGE_MS = 24 * 3600_000
@@ -76,6 +77,7 @@ export async function sweepComments(
     try {
       const token = decrypt(a.access_token_enc, d.encKey)
       const items = missedCandidates(await read(token, a.ig_user_id), a, now)
+      await markRead(d.db, a.ig_user_id)
       const missed = await ingest(d.db, items)
       d.log?.("comment sweep", { account: a.username, checked: items.length, missed })
       if (!missed) continue

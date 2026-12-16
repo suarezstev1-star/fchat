@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { openDb, type Db } from "../db"
 import { encrypt, verifyMetaSignature } from "../crypto"
 import { IgError, type IgCommentReply, type IgMessage, type IgRecipient, type InstagramClient } from "../instagram"
-import { matchesKeyword } from "@/lib/keywords"
+import { almostMatchesKeyword, matchesKeyword } from "@/lib/keywords"
 import { commentToDmGraph, payloadFor } from "./graph"
 import { ingest, toIngestItems } from "./ingest"
 import { queueCount } from "../queue"
@@ -232,6 +232,58 @@ describe("engine", () => {
     expect(textOf(ig.sent[8].message)).toBe("Acá está")
     const [run] = await db.query(`select status from flow_runs`)
     expect(run.status).toBe("done")
+  })
+
+  it("Meta cannot say whether they follow → after three tries the link goes out, without asking again", async () => {
+    await setup(db, { maxFollowAsks: 0 })
+    deps.followRetryMs = [0, 0]
+    let reads = 0
+    ig.ig.getProfile = async () => {
+      reads++
+      throw new IgError("An unknown error has occurred.", 500, 1)
+    }
+    await hook(commentHook("c1", "link"))
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(reads).toBe(3)
+    expect(ig.sent.map((s) => textOf(s.message))).toEqual(["¿Te paso el link?", "Acá está"])
+    const [run] = await db.query(`select status, vars from flow_runs`)
+    expect(run).toMatchObject({ status: "done", vars: { follow_unverified: true } })
+    // it does not count as a follow in the stats
+    expect(await db.query(`select 1 from automation_events where step = 'followed'`)).toHaveLength(0)
+  })
+
+  it("the follow check fails once and then says no → asks to follow", async () => {
+    await setup(db, { maxFollowAsks: 0 })
+    deps.followRetryMs = [0, 0]
+    let reads = 0
+    ig.ig.getProfile = async () => {
+      if (++reads === 1) throw new Error("network")
+      return { username: "alguien", is_user_follow_business: false }
+    }
+    await hook(commentHook("c1", "link"))
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(textOf(ig.sent[1].message)).toBe("Seguime primero")
+  })
+
+  it("a typo in the word fires it; the exact word of another automation goes first", async () => {
+    const a = await setup(db)
+    await db.query(`update triggers set keywords_include = '{cierre}' where automation_id = $1`, [a.automationId])
+    const [b] = await db.query<{ id: string }>(
+      `insert into automations (ig_account_id, name, status, live_version_id)
+       select ig_account_id, 'Cierra', 'live', live_version_id from automations where id = $1 returning id`,
+      [a.automationId],
+    )
+    await db.query(
+      `insert into triggers (automation_id, ig_account_id, type, post_scope, keywords_include, match, is_active)
+       values ($1, $2, 'comment', 'any', '{cierra}', 'contains', true)`,
+      [b.id, a.accountId],
+    )
+    await hook(commentHook("c1", "Sierre", "u1"))
+    await hook(commentHook("c2", "cierra", "u2"))
+    await hook(commentHook("c3", "qué bueno", "u3"))
+    expect(ig.sent).toHaveLength(2)
+    const rows = await db.query(`select automation_id from flow_runs order by started_at`)
+    expect(rows.map((r) => r.automation_id)).toEqual([a.automationId, b.id])
   })
 
   it("Meta limit when sending → retries later and does not lose the person", async () => {
@@ -1157,5 +1209,15 @@ describe("keywords", () => {
     expect(matchesKeyword("Guía", "guia")).toBe(true)
     expect(matchesKeyword("linkedin", "link")).toBe(false)
     expect(matchesKeyword("precio del curso", "precio del curso")).toBe(true)
+  })
+
+  it("accepts a typo only in short texts and long enough words", () => {
+    for (const t of ["sierre", "Cierrre!", "ceirre", "cirre", "cierra", "cierre por favor"]) expect(almostMatchesKeyword(t, "CIERRE")).toBe(true)
+    for (const t of ["equipos", "quipo", "eqipo"]) expect(almostMatchesKeyword(t, "EQUIPO")).toBe(true)
+    for (const t of ["gion", "guin", "giuon"]) expect(almostMatchesKeyword(t, "GUION")).toBe(true)
+    for (const t of ["cierto", "tiene", "claro", "🔥", ""]) expect(almostMatchesKeyword(t, "CIERRE")).toBe(false)
+    expect(almostMatchesKeyword("unión", "GUION")).toBe(false)
+    expect(almostMatchesKeyword("mi", "IA")).toBe(false)
+    expect(almostMatchesKeyword("el hermano sierra la puerta", "CIERRE")).toBe(false)
   })
 })

@@ -11,7 +11,7 @@
 import type { Db } from "../db"
 import { decrypt } from "../crypto"
 import { IgError, type IgRecipient, type InstagramClient } from "../instagram"
-import { matchesKeyword } from "@/lib/keywords"
+import { almostMatchesKeyword, matchesKeyword } from "@/lib/keywords"
 import {
   type Graph,
   type SendMessageNode,
@@ -37,6 +37,8 @@ export type EngineDeps = {
    * come sooner wait in the line for their turn. Without it there is none, as in the tests.
    */
   gap?: () => number
+  /** Waits between tries of the follow check, in ms. Without it, FOLLOW_RETRY_MS. */
+  followRetryMs?: number[]
   /** Date.now() after which the queues stop taking new work, so the function is not cut off mid-send. */
   deadline?: number
 }
@@ -58,7 +60,7 @@ type Run = {
   attempts?: number
   error?: { capped?: boolean } | null
   /** source "dm": fired by a DM keyword, with no comment behind it. */
-  vars: { loops?: Record<string, number>; source?: "dm"; dm_sent?: boolean }
+  vars: { loops?: Record<string, number>; source?: "dm"; dm_sent?: boolean; follow_unverified?: boolean }
 }
 type Trigger = {
   id: string
@@ -529,6 +531,15 @@ export function textMatches(t: Pick<Trigger, "match" | "keywords_include" | "key
   return t.keywords_include.some((k) => matchesKeyword(text, k))
 }
 
+/**
+ * The same with a typo in the word, as "sierre" for "cierre". Only tried when no automation
+ * matches the text as written, so it never takes a comment from the right one.
+ */
+export function textAlmostMatches(t: Pick<Trigger, "match" | "keywords_include" | "keywords_exclude">, text: string): boolean {
+  if (t.match === "any" || t.keywords_exclude.some((k) => matchesKeyword(text, k))) return false
+  return t.keywords_include.some((k) => almostMatchesKeyword(text, k))
+}
+
 async function matchTrigger(deps: EngineDeps, account: Account, token: string, mediaId: string, text: string) {
   // paused, stopped or unpublished automations are left out here, so they never block another one
   const triggers = await deps.db.query<Trigger>(
@@ -539,7 +550,8 @@ async function matchTrigger(deps: EngineDeps, account: Account, token: string, m
     [account.id],
   )
   // sort is stable: within the same rank the query order, oldest first, is kept
-  const ordered = triggers.filter((t) => textMatches(t, text)).sort((a, b) => triggerRank(a) - triggerRank(b))
+  const byRank = (list: Trigger[]) => list.sort((a, b) => triggerRank(a) - triggerRank(b))
+  const ordered = [...byRank(triggers.filter((t) => textMatches(t, text))), ...byRank(triggers.filter((t) => !textMatches(t, text) && textAlmostMatches(t, text)))]
   for (const t of ordered) {
     if (t.post_scope === "specific" && !t.media_ids.includes(mediaId)) continue
     if (t.post_scope === "next") {
@@ -699,7 +711,7 @@ async function pendingComments(db: Db, account: Account, contact: Contact, trigg
      where ce.ig_account_id = $1 and ce.contact_id = $2 and ce.status = 'matched'`,
     [account.id, contact.id],
   )
-  return rows.filter((c) => textMatches(trigger, c.text))
+  return rows.filter((c) => textMatches(trigger, c.text) || textAlmostMatches(trigger, c.text))
 }
 
 /**
@@ -761,7 +773,8 @@ async function matchDmTrigger(db: Db, account: Account, text: string): Promise<T
     [account.id],
   )
   // never without words: an empty list would answer every DM
-  return triggers.find((t) => t.keywords_include.length > 0 && textMatches(t, text)) ?? null
+  const withWords = triggers.filter((t) => t.keywords_include.length > 0)
+  return withWords.find((t) => textMatches(t, text)) ?? withWords.find((t) => textAlmostMatches(t, text)) ?? null
 }
 
 // ─── graph execution ─────────────────────────────────────────────────────
@@ -787,7 +800,13 @@ async function advance(ctx: Ctx, startId: string, expectedNode: string | null) {
     if (node.type === "check_follow") {
       const follows = await checkFollow(ctx)
       if (follows) await event(db, ctx.run, "followed")
-      id = follows ? node.yes : node.no
+      if (follows === null) {
+        // Meta could not say: the person gets what they asked for, and the run keeps a mark of it
+        const vars = { ...ctx.run.vars, follow_unverified: true }
+        await db.query(`update flow_runs set vars = $2 where id = $1`, [ctx.run.id, JSON.stringify(vars)])
+        ctx.run.vars = vars
+      }
+      id = follows === false ? node.no : node.yes
       continue
     }
 
@@ -992,20 +1011,33 @@ async function hold(ctx: Ctx, node: SendMessageNode, until: Date, err: object): 
   return false
 }
 
-async function checkFollow(ctx: Ctx): Promise<boolean> {
-  try {
-    const p = await ctx.ig.getProfile(ctx.token, ctx.contact.igsid)
-    const follows = Boolean(p.is_user_follow_business)
-    await ctx.db.query(
-      `update contacts set follows_business = $2, follows_checked_at = now(),
-       username = coalesce($3, username), name = coalesce($4, name) where id = $1`,
-      [ctx.contact.id, follows, p.username ?? null, p.name ?? null],
-    )
-    return follows
-  } catch (e) {
-    // when it cannot be checked, it is treated as "does not follow": the retry limit prevents a loop
-    ctx.log?.("follow check failed", { contact: ctx.contact.id, error: String(e) })
-    return false
+/** Waits before the second and third try of the follow check. */
+const FOLLOW_RETRY_MS = [700, 2000]
+
+/**
+ * true or false only when Meta answers. null when it cannot be checked after three tries: that
+ * is not "does not follow", or a real follower would be asked to follow again and again.
+ */
+async function checkFollow(ctx: Ctx): Promise<boolean | null> {
+  const waits = ctx.followRetryMs ?? FOLLOW_RETRY_MS
+  for (let i = 0; ; i++) {
+    try {
+      const p = await ctx.ig.getProfile(ctx.token, ctx.contact.igsid)
+      if (typeof p.is_user_follow_business !== "boolean") throw new Error("Meta did not say whether they follow")
+      const follows = p.is_user_follow_business
+      await ctx.db.query(
+        `update contacts set follows_business = $2, follows_checked_at = now(),
+         username = coalesce($3, username), name = coalesce($4, name) where id = $1`,
+        [ctx.contact.id, follows, p.username ?? null, p.name ?? null],
+      )
+      return follows
+    } catch (e) {
+      ctx.log?.("follow check failed", { contact: ctx.contact.id, attempt: i + 1, error: String(e) })
+      // an expired token or Meta's usage limit does not clear up in two seconds
+      const hopeless = e instanceof IgError && (e.tokenInvalid || e.rateLimited)
+      if (hopeless || i >= waits.length) return null
+      await new Promise((r) => setTimeout(r, waits[i]))
+    }
   }
 }
 
