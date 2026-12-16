@@ -4,6 +4,10 @@
     {
       "path": "/api/cron",
       "schedule": "0 12 * * *"
+    },
+    {
+      "path": "/api/sweep",
+      "schedule": "*/5 * * * *"
     }
   ],
   "ignoreCommand": "[ \"$VERCEL_PROJECT_PRODUCTION_URL\" != \"fchat-stevcash.vercel.app\" ]"
